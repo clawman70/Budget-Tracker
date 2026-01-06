@@ -13,6 +13,9 @@ import { BudgetItem, CategoryType, BudgetState, FilingStatus, FourOhOneKType } f
 import { INITIAL_DATA, INITIAL_SALARY, INITIAL_COMMISSIONS } from './constants';
 import { Card } from './components/Card';
 import { getBudgetInsights, categorizeTransactions } from './services/geminiService';
+import { auth, db, googleProvider, signInWithPopup, signOut, onAuthStateChanged } from './services/firebase';
+import { User } from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 const COLORS = ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#6366f1', '#14b8a6'];
 const MONTHS = [
@@ -117,10 +120,47 @@ const App: React.FC = () => {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
   const [isCategorizing, setIsCategorizing] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      if (u && db && Object.keys(db).length > 0) {
+        // Load data from Firestore
+        try {
+          const docRef = doc(db, 'budgets', u.uid);
+          const docSnap = await getDoc(docRef);
+          if (docSnap.exists()) {
+            setState(docSnap.data() as BudgetState);
+          }
+        } catch (err) {
+          console.error("Failed to load from cloud:", err);
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('wealthtrack_data', JSON.stringify(state));
-  }, [state]);
+
+    // Sync to cloud if logged in and configured
+    if (user && db && Object.keys(db).length > 0) {
+      const syncToCloud = async () => {
+        setIsSyncing(true);
+        try {
+          await setDoc(doc(db, 'budgets', user.uid), state);
+        } catch (err) {
+          console.error("Cloud Sync Error:", err);
+        } finally {
+          setIsSyncing(false);
+        }
+      };
+      const timeout = setTimeout(syncToCloud, 2000); // Debounce sync
+      return () => clearTimeout(timeout);
+    }
+  }, [state, user]);
 
   const totals = useMemo(() => {
     const salary = Number(state.annualSalary) || 0;
@@ -578,6 +618,27 @@ const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-6">
+            <div className="flex items-center gap-4 border-l border-slate-200 pl-6 ml-6">
+              {user ? (
+                <div className="flex items-center gap-3">
+                  <div className="text-right hidden md:block">
+                    <p className="text-xs font-bold text-slate-900">{user.displayName}</p>
+                    <p className="text-[10px] text-slate-400 font-medium">{isSyncing ? 'Syncing...' : 'Cloud Synced'}</p>
+                  </div>
+                  <img src={user.photoURL || ''} alt="Profile" className="w-8 h-8 rounded-full border border-slate-200" />
+                  <button onClick={() => signOut(auth)} className="p-2 text-slate-400 hover:text-rose-500 transition-colors">
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => signInWithPopup(auth, googleProvider)}
+                  className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 hover:border-emerald-500 text-slate-700 rounded-lg text-xs font-bold transition-all shadow-sm"
+                >
+                  <Users className="w-4 h-4 text-emerald-500" /> Login with Google
+                </button>
+              )}
+            </div>
             <button
               onClick={runAiAnalysis} disabled={isAnalyzing}
               className="flex items-center gap-2 px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-300 transition-colors rounded-lg text-white font-semibold shadow-sm"
